@@ -235,11 +235,19 @@
         }
         remember(value);
         if (value && cameraOn) {
+          const sending = () => room.participants().local.tracks.video;
+          let swap = 'swapped';
+          setTimeout(async () => {
+            if (over || room !== current || !hideBackground || !effect.track) return;
+            if (sending().persistentTrack === effect.track) return;
+            swap = 'needed retry'; // the call held on to the original camera
+            await room.setInputDevicesAsync({ videoSource: effect.track }).catch((err) => { swap = `retry failed ${err?.message || err?.errorMsg || ''}`; });
+          }, 1200);
           setTimeout(() => {
             if (over || room !== current || !hideBackground) return;
-            const sending = room.participants().local.tracks.video;
-            report(`Background on: ${effect.status()}, call video ${sending.state}`);
-          }, 3000);
+            const same = sending().persistentTrack === effect.track;
+            report(`Background on: ${effect.status()}, call video ${sending().state}, ${swap}, sending ${same ? 'blue version' : 'ORIGINAL CAMERA'}`);
+          }, 3500);
         }
       } catch (err) {
         console.error('Background:', err);

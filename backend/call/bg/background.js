@@ -145,6 +145,7 @@ export function createBackground({ onSlow }) {
   return {
     load,
     get active() { return Boolean(track); },
+    get track() { return track; },
     get on() { return on; },
     status() {
       return `${painted} frames, ${Math.round(person * 100)}% person, ${canvas.width}x${canvas.height}, `
