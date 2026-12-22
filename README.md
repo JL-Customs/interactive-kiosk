@@ -81,7 +81,9 @@ flowchart LR
 ```
 JL Customs/
 ├── backend/            Node + Express API and image host (deployed to Render)
-│   ├── server.js       All routes, storage, and email logic live here
+│   ├── server.js       Routes, storage, and email logic
+│   ├── calls.js        Built-in video calls: ringing, answering, private Daily rooms
+│   ├── call/           The answer page that opens from the staff alert
 │   └── package.json
 ├── user/               Customer kiosk (Electron)
 │   ├── main.js         Electron main process: window, cache, auto-update
@@ -92,7 +94,8 @@ JL Customs/
 │   ├── vehicle-select.html
 │   ├── estimate.html   Build options, running total, send/print
 │   ├── gallery.html    Photo grid + lightbox
-│   ├── video-call.html Redirects to Jitsi
+│   ├── call.html       Built-in call screen (used when `builtInCalls` is true in config.js)
+│   ├── video-call.html Redirects to Jitsi (the old call page)
 │   ├── theme.css       Shared design system (tokens + Archivo font)
 │   ├── styles.css      Slideshow styles
 │   ├── gallery.css     Gallery styles
@@ -219,6 +222,9 @@ All request and response bodies are JSON unless noted. Uploaded images are serve
 | POST | `/api/send-estimate` | Email an estimate, body `{ email, items, total }` |
 | POST | `/api/send-contact` | Email the shop contact card, body `{ email }` |
 | POST | `/api/notify-boss` | Send a "customer waiting" push to staff via ntfy |
+| POST | `/api/calls` | Kiosk starts a built-in call; alerts staff with a one-time answer link |
+| GET | `/api/calls/:id` | Call status for the kiosk or the expert (needs that call's `X-Call-Key`) |
+| POST | `/api/calls/:id/answer`, `/end` | Expert answers; either side ends |
 | GET | `/api/health` | Returns `{ status: "ok", timestamp, ntfyTopic, ntfyToken }` - the last two are booleans (no secrets) so notification config can be verified on the running instance |
 
 Email routes return HTTP 503 if SMTP is not configured. The notify route returns 503 if `NTFY_TOPIC` is not set, and 502 if ntfy rejects the publish (for example a 429 rate-limit or daily-quota); the rejected status is logged server-side.
@@ -513,6 +519,9 @@ flowchart LR
 | `SMTP_FROM` | no | From address (falls back to `SMTP_USER`) |
 | `NTFY_TOPIC` | for video alerts | The ntfy.sh topic that staff subscribe to (case-sensitive, no quotes/whitespace) |
 | `NTFY_TOKEN` | recommended for video alerts | An ntfy.sh access token (`tk_…`). Without it, publishes go out anonymously and ntfy rate-limits them by the backend's shared Render IP (HTTP 429). With it, limits apply per ntfy account. |
+| `ADMIN_PASSWORD` | **yes** | Password for the admin app. Leads and all admin changes stay locked until it is set. |
+| `DAILY_API_KEY` | for built-in calls | API key from the Daily dashboard. Used by `calls.js` to open a private room per call. |
+| `CALL_RING_SECONDS` | no | How long a call rings before the kiosk says nobody could pick up (default 60) |
 
 ### Electron app `.env` (build time only)
 

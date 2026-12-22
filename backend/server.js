@@ -6,6 +6,7 @@ const path = require('path');
 const cors = require('cors');
 const fs = require('fs');
 const nodemailer = require('nodemailer');
+const mountCalls = require('./calls');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -47,6 +48,7 @@ const upload = multer({
 app.use(cors());
 app.use(express.json());
 app.use(express.static('uploads'));
+app.use('/call', express.static(path.join(__dirname, 'call'))); // expert's answer page
 
 // ── Admin password ─────────────────────────────────────────────
 // Set ADMIN_PASSWORD in the environment. Admin-only routes stay locked until it
@@ -255,6 +257,7 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString(),
     ntfyTopic: Boolean((process.env.NTFY_TOPIC || '').trim()),
     ntfyToken: Boolean((process.env.NTFY_TOKEN || '').trim()),
+    videoCalls: Boolean((process.env.DAILY_API_KEY || '').trim()),
   });
 });
 
@@ -669,6 +672,34 @@ app.post('/api/notify-boss', async (req, res) => {
     console.error('Notify boss error:', err.message);
     res.status(500).json({ error: 'Failed to send notification.' });
   }
+});
+
+/**
+ * Built-in video calls (see calls.js). The lead shows how the call went.
+ */
+mountCalls(app, {
+  json: express.json(),
+  getBaseUrl,
+  leads: {
+    recordCall(call, result) {
+      let lead = leads.find(l => l.id === call.leadId);
+      if (!lead) {
+        if (!call.name || !call.phone) return;
+        lead = {
+          id: crypto.randomUUID(),
+          name: call.name,
+          phone: call.phone,
+          source: 'contact',
+          company: call.company,
+          createdAt: new Date().toISOString(),
+        };
+        leads.push(lead);
+        call.leadId = lead.id;
+      }
+      lead.call = result; // answered | missed | cancelled
+      saveLeads();
+    },
+  },
 });
 
 /**

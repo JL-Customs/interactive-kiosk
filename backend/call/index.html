@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>JL Customs video call</title>
+  <style>
+    :root { --brand: #d12d2b; --bg: #16181c; --bg2: #20242a; --bg3: #2c313a; --soft: #c3c8cf; }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { background: var(--bg); color: #fff; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; overflow: hidden; }
+    .screen { position: fixed; inset: 0; display: none; }
+    body[data-screen="card"] #card, body[data-screen="live"] #live { display: flex; }
+    #card {
+      flex-direction: column; align-items: center; justify-content: center; gap: 20px;
+      padding: 24px 24px calc(24px + env(safe-area-inset-bottom)); text-align: center;
+    }
+    #card img { height: 64px; background: #fff; padding: 10px 16px; border-radius: 12px; }
+    h1 { font-size: 1.9rem; line-height: 1.2; text-wrap: balance; overflow-wrap: anywhere; }
+    #detail { color: var(--soft); font-size: 1.1rem; line-height: 1.45; max-width: 28em; }
+    button, .link {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 60px; padding: 0 28px; border: 0; border-radius: 12px;
+      font: 700 1.15rem system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #fff; background: var(--bg3); text-decoration: none; cursor: pointer;
+    }
+    #answer { width: min(340px, 100%); min-height: 76px; font-size: 1.4rem; background: #1a8048; }
+    button:disabled { opacity: 0.6; }
+    .red { background: var(--brand); }
+    [hidden] { display: none !important; }
+    #live { background: #000; }
+    #remote { width: 100%; height: 100%; object-fit: contain; }
+    #self {
+      position: absolute; right: 14px; top: calc(14px + env(safe-area-inset-top)); width: 28vw; max-width: 200px;
+      aspect-ratio: 3 / 4; object-fit: cover; transform: scaleX(-1); border-radius: 12px; background: var(--bg2);
+    }
+    #notice {
+      position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); width: max-content; max-width: 86vw;
+      padding: 12px 18px; border-radius: 10px; background: var(--bg2); text-align: center; line-height: 1.4;
+    }
+    #notice:empty { display: none; }
+    .controls {
+      position: absolute; left: 0; right: 0; bottom: calc(20px + env(safe-area-inset-bottom));
+      display: flex; justify-content: center; gap: 10px; padding: 0 12px;
+    }
+    .controls button { flex: 0 1 150px; padding: 0 10px; font-size: 1rem; }
+  </style>
+</head>
+<body data-screen="card">
+  <section class="screen" id="card">
+    <img src="logo.png" alt="JL Customs">
+    <h1 id="title">Loading…</h1>
+    <p id="detail"></p>
+    <button id="answer" hidden>Answer</button>
+    <a id="phone" class="link" hidden></a>
+  </section>
+
+  <section class="screen" id="live">
+    <video id="remote" autoplay playsinline muted></video>
+    <video id="self" autoplay playsinline muted></video>
+    <div id="notice"></div>
+    <div class="controls">
+      <button id="mic">Mute</button>
+      <button id="cam">Camera off</button>
+      <button id="end" class="red">End</button>
+    </div>
+  </section>
+
+  <audio id="voice" autoplay></audio>
+
+  <script src="daily.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const [id, key] = location.hash.slice(1).split('.');
+    const api = `/api/calls/${encodeURIComponent(id || '')}`;
+    const memory = `answer-${id}`;
+    let answerId = null;
+    try { answerId = sessionStorage.getItem(memory); } catch { /* private mode */ }
+
+    let who = {};
+    let room = null;
+    let over = false;
+    let customerPresent = false;
+    let customerSeen = false;
+    let goneTimer = null;
+
+    async function request(path = '', options = {}) {
+      const res = await fetch(api + path, {
+        ...options,
+        headers: { 'Content-Type': 'application/json', 'X-Call-Key': key || '' },
+        signal: AbortSignal.timeout(30000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status, state: data.status });
+      return data;
+    }
+
+    function card(title, detail, { answer = false, phone = false } = {}) {
+      document.body.dataset.screen = 'card';
+      $('title').textContent = title;
+      $('detail').textContent = detail;
+      $('answer').hidden = !answer;
+      const number = (who.phone || '').replace(/[^\d+]/g, '');
+      $('phone').hidden = !(phone && number);
+      $('phone').textContent = `Call ${who.phone}`;
+      $('phone').href = `tel:${number}`;
+    }
+
+    const name = () => who.name || 'The customer';
+
+    function showClosed(status) {
+      if (over) return;
+      over = true;
+      if (status === 'missed') card('Missed call', `${name()} was waiting at the kiosk.`, { phone: true });
+      else if (status === 'cancelled') card('They hung up', `${name()} ended the call before it was answered.`, { phone: true });
+      else if (status === 'taken') card('Already answered', 'Someone else picked up this call.');
+      else card('Call ended', `You can still reach ${who.name || 'them'} by phone.`, { phone: true });
+    }
+
+    // ── Before answering ───────────────────────────────────────
+    async function watch() {
+      if (over || room) return;
+      try {
+        const state = await request();
+        if (over || room) return;
+        who = state;
+        if (state.status === 'answered') {
+          if (answerId) return answer(); // this page was reloaded mid-call
+          return showClosed('taken');
+        }
+        if (state.status === 'ringing' && $('answer').hidden) {
+          card(`${name()} is calling`, state.company ? `Interested in: ${state.company}` : 'From the shop kiosk', { answer: true });
+        } else if (['ended', 'missed', 'cancelled'].includes(state.status)) {
+          return showClosed(state.status);
+        }
+      } catch (err) {
+        if (err.status === 404) {
+          over = true;
+          return card('This call is over', 'The link works only while a customer is calling.');
+        }
+      }
+      setTimeout(watch, 2000);
+    }
+
+    let answering = false;
+    async function answer() {
+      if (answering || room || over) return;
+      answering = true;
+      $('answer').disabled = true;
+      $('answer').textContent = 'Connecting…';
+      try {
+        const pass = await request('/answer', { method: 'POST', body: JSON.stringify({ answerId }) });
+        answerId = pass.answerId;
+        try { sessionStorage.setItem(memory, answerId); } catch { /* private mode */ }
+        await join(pass);
+      } catch (err) {
+        if (['taken', 'missed', 'cancelled', 'ended'].includes(err.state)) return showClosed(err.state);
+        if (room) { await room.destroy().catch(() => {}); room = null; }
+        card(`${name()} is calling`, err.message || 'Could not connect. Try again.', { answer: true });
+        setTimeout(watch, 2000);
+      } finally {
+        answering = false;
+        $('answer').disabled = false;
+        $('answer').textContent = 'Answer';
+      }
+    }
+
+    // ── The call ───────────────────────────────────────────────
+    async function join({ url, token }) {
+      document.body.dataset.screen = 'live';
+      $('notice').textContent = 'Connecting…';
+      room = window.Daily.createCallObject({ dailyConfig: { avoidEval: true } });
+      ['participant-joined', 'participant-updated', 'participant-left', 'track-started', 'track-stopped', 'joined-meeting'].forEach((e) => room.on(e, draw));
+      room.on('camera-error', () => {
+        problem = 'Your camera or microphone is blocked. Allow both for this site in your browser settings, then reload.';
+        draw();
+      });
+      room.on('error', () => finish());
+      await room.join({ url, token });
+      watchLive();
+    }
+
+    // Notices the customer hanging up even if the video service doesn't say so.
+    async function watchLive() {
+      if (over) return;
+      try {
+        const state = await request();
+        if (state.status === 'ended') return finish();
+      } catch { /* a server hiccup must not drop a live call */ }
+      setTimeout(watchLive, 3000);
+    }
+
+    function setTrack(el, info) {
+      const track = info?.state === 'playable' ? info.persistentTrack : null;
+      const current = el.srcObject?.getTracks()[0] || null;
+      if (current !== track) {
+        el.srcObject = track ? new MediaStream([track]) : null;
+        if (track) el.play().catch(() => {});
+      }
+      return Boolean(track);
+    }
+
+    let problem = '';
+    function draw() {
+      if (over || !room) return;
+      const people = room.participants();
+      const customer = Object.values(people).find((p) => !p.local);
+      setTrack($('self'), people.local?.tracks.video);
+      const seen = setTrack($('remote'), customer?.tracks.video);
+      setTrack($('voice'), customer?.tracks.audio);
+      $('mic').textContent = room.localAudio() ? 'Mute' : 'Unmute';
+      $('cam').textContent = room.localVideo() ? 'Camera off' : 'Camera on';
+
+      if (customer) {
+        customerSeen = true;
+        clearTimeout(goneTimer);
+      } else if (customerPresent) {
+        clearTimeout(goneTimer);
+        goneTimer = setTimeout(finish, 15000);
+      }
+      customerPresent = Boolean(customer);
+      $('notice').textContent = problem
+        || (customer ? (seen ? '' : 'Connected. The kiosk camera is off.') : (customerSeen ? 'Reconnecting…' : 'Connecting…'));
+    }
+
+    async function finish() {
+      if (over) return;
+      showClosed('ended');
+      clearTimeout(goneTimer);
+      request('/end', { method: 'POST', body: JSON.stringify({ answerId }) }).catch(() => {});
+      const r = room;
+      room = null;
+      if (r) await r.destroy().catch(() => {});
+    }
+
+    $('answer').onclick = answer;
+    $('end').onclick = finish;
+    $('mic').onclick = () => { room?.setLocalAudio(!room.localAudio()); setTimeout(draw, 150); };
+    $('cam').onclick = () => { room?.setLocalVideo(!room.localVideo()); setTimeout(draw, 150); };
+
+    watch();
+  </script>
+</body>
+</html>
