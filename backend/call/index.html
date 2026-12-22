@@ -45,7 +45,7 @@
       position: absolute; left: 0; right: 0; bottom: calc(20px + env(safe-area-inset-bottom));
       display: flex; justify-content: center; gap: 10px; padding: 0 12px;
     }
-    .controls button { flex: 0 1 150px; padding: 0 10px; font-size: 1rem; }
+    .controls button { flex: 0 1 140px; padding: 0 6px; font-size: 0.95rem; line-height: 1.2; }
   </style>
 </head>
 <body data-screen="card">
@@ -64,6 +64,7 @@
     <div class="controls">
       <button id="mic">Mute</button>
       <button id="cam">Camera off</button>
+      <button id="bg">Hide background</button>
       <button id="end" class="red">End</button>
     </div>
   </section>
@@ -81,6 +82,9 @@
 
     let who = {};
     let room = null;
+    let cameraOn = true;
+    let hideBackground = false; // remembered on this device
+    try { hideBackground = localStorage.getItem('hide-background') === '1'; } catch { /* private mode */ }
     let over = false;
     let customerPresent = false;
     let customerSeen = false;
@@ -180,6 +184,96 @@
       room.on('error', () => finish());
       await room.join({ url, token });
       watchLive();
+      if (hideBackground) setBackground(true);
+    }
+
+    // ── Background ─────────────────────────────────────────────
+    // Until it's first used, the call sends the camera as usual. After that the
+    // camera goes through background.js, which draws it with or without the blue.
+    let background = null;
+    function loadBackground() {
+      background ||= import('./bg/background.js').then((m) => m.createBackground({
+        onSlow: () => {
+          remember(false);
+          say('Background turned back on: this device can’t keep up.');
+        },
+      }));
+      background.catch(() => { background = null; });
+      return background;
+    }
+
+    function remember(value) {
+      hideBackground = value;
+      try { localStorage.setItem('hide-background', value ? '1' : '0'); } catch { /* private mode */ }
+      draw();
+    }
+
+    let busy = false;
+    async function setBackground(value) {
+      if (busy || !room) return;
+      busy = true;
+      $('bg').disabled = true;
+      $('bg').textContent = 'Loading…';
+      const current = room;
+      try {
+        const effect = await loadBackground();
+        await effect.set(value);
+        if (over || room !== current) return;
+        if (value && cameraOn && !effect.active) {
+          const camera = room.participants().local.tracks.video.persistentTrack;
+          if (!camera) throw new Error('no camera');
+          // A copy, because the call service stops the original when it's replaced.
+          const track = await effect.start(camera.clone());
+          await room.setInputDevicesAsync({ videoSource: track });
+        }
+        remember(value);
+      } catch (err) {
+        console.error('Background:', err);
+        remember(false);
+        say('This device can’t hide the background.');
+      } finally {
+        busy = false;
+        $('bg').disabled = false;
+        draw();
+      }
+    }
+
+    async function setCamera(value) {
+      if (busy || !room) return;
+      busy = true;
+      $('cam').disabled = true;
+      try {
+        const effect = background && await background;
+        if (!value) {
+          room.setLocalVideo(false);
+          effect?.stop(); // so the camera light goes off
+        } else if (effect) {
+          const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } });
+          const track = await effect.start(stream.getVideoTracks()[0]);
+          await room.setInputDevicesAsync({ videoSource: track });
+          room.setLocalVideo(true);
+        } else {
+          room.setLocalVideo(true);
+        }
+        cameraOn = value;
+      } catch (err) {
+        console.error('Camera:', err);
+        say('Could not turn the camera on.');
+      } finally {
+        busy = false;
+        $('cam').disabled = false;
+        draw();
+      }
+    }
+
+    // A short message over the video.
+    let note = '';
+    let noteTimer = null;
+    function say(text) {
+      note = text;
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => { note = ''; draw(); }, 5000);
+      draw();
     }
 
     // Notices the customer hanging up even if the video service doesn't say so.
@@ -211,7 +305,8 @@
       const seen = setTrack($('remote'), customer?.tracks.video);
       setTrack($('voice'), customer?.tracks.audio);
       $('mic').textContent = room.localAudio() ? 'Mute' : 'Unmute';
-      $('cam').textContent = room.localVideo() ? 'Camera off' : 'Camera on';
+      $('cam').textContent = cameraOn ? 'Camera off' : 'Camera on';
+      if (!busy) $('bg').textContent = hideBackground ? 'Show background' : 'Hide background';
 
       if (customer) {
         customerSeen = true;
@@ -221,7 +316,7 @@
         goneTimer = setTimeout(finish, 15000);
       }
       customerPresent = Boolean(customer);
-      $('notice').textContent = problem
+      $('notice').textContent = problem || note
         || (customer ? (seen ? '' : 'Connected. The kiosk camera is off.') : (customerSeen ? 'Reconnecting…' : 'Connecting…'));
     }
 
@@ -233,14 +328,18 @@
       const r = room;
       room = null;
       if (r) await r.destroy().catch(() => {});
+      background?.then((effect) => effect.stop()).catch(() => {});
     }
 
     $('answer').onclick = answer;
     $('end').onclick = finish;
     $('mic').onclick = () => { room?.setLocalAudio(!room.localAudio()); setTimeout(draw, 150); };
-    $('cam').onclick = () => { room?.setLocalVideo(!room.localVideo()); setTimeout(draw, 150); };
+    $('cam').onclick = () => setCamera(!cameraOn);
+    $('bg').onclick = () => setBackground(!hideBackground);
 
     watch();
+    // If it was on last time, get it ready while the phone is still ringing.
+    if (hideBackground) loadBackground().then((effect) => effect.load()).catch(() => {});
   </script>
 </body>
 </html>

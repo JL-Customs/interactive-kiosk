@@ -83,7 +83,7 @@ JL Customs/
 ├── backend/            Node + Express API and image host (deployed to Render)
 │   ├── server.js       Routes, storage, and email logic
 │   ├── calls.js        Built-in video calls: ringing, answering, private Daily rooms
-│   ├── call/           The answer page that opens from the staff alert
+│   ├── call/           The answer page that opens from the staff alert (bg/ = hide-background effect)
 │   └── package.json
 ├── user/               Customer kiosk (Electron)
 │   ├── main.js         Electron main process: window, cache, auto-update

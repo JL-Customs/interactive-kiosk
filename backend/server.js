@@ -48,7 +48,13 @@ const upload = multer({
 app.use(cors());
 app.use(express.json());
 app.use(express.static('uploads'));
-app.use('/call', express.static(path.join(__dirname, 'call'))); // expert's answer page
+// Expert's answer page. The background effect's engine is stored compressed
+// (4 MB instead of 14) and unpacked by the browser.
+app.get('/call/bg/vision.wasm', (req, res) => {
+  res.set({ 'Content-Type': 'application/wasm', 'Content-Encoding': 'gzip', 'Cache-Control': 'public, max-age=604800, no-transform' });
+  res.sendFile(path.join(__dirname, 'call', 'bg', 'vision.wasm.gz'));
+});
+app.use('/call', express.static(path.join(__dirname, 'call')));
 
 // ── Admin password ─────────────────────────────────────────────
 // Set ADMIN_PASSWORD in the environment. Admin-only routes stay locked until it
