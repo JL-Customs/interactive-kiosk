@@ -208,6 +208,13 @@
       draw();
     }
 
+    // While this is new: a status line to screenshot if the blue doesn't show.
+    function report(text) {
+      const os = navigator.userAgent.match(/(iPhone OS|CPU OS|Android|Windows NT|Mac OS X) [\d._]+/)?.[0] || 'unknown device';
+      const app = navigator.userAgent.match(/(CriOS|FxiOS|EdgiOS|SamsungBrowser|Chrome|Version)\/[\d]+/)?.[0] || '';
+      say(`${text} [${os} ${app}]`, 15000);
+    }
+
     let busy = false;
     async function setBackground(value) {
       if (busy || !room) return;
@@ -227,10 +234,17 @@
           await room.setInputDevicesAsync({ videoSource: track });
         }
         remember(value);
+        if (value && cameraOn) {
+          setTimeout(() => {
+            if (over || room !== current || !hideBackground) return;
+            const sending = room.participants().local.tracks.video;
+            report(`Background on: ${effect.status()}, call video ${sending.state}`);
+          }, 3000);
+        }
       } catch (err) {
         console.error('Background:', err);
         remember(false);
-        say('This device can’t hide the background.');
+        report(`This device can’t hide the background: ${String(err?.message || err?.errorMsg || err).slice(0, 160)}`);
       } finally {
         busy = false;
         $('bg').disabled = false;
@@ -269,10 +283,10 @@
     // A short message over the video.
     let note = '';
     let noteTimer = null;
-    function say(text) {
+    function say(text, ms = 5000) {
       note = text;
       clearTimeout(noteTimer);
-      noteTimer = setTimeout(() => { note = ''; draw(); }, 5000);
+      noteTimer = setTimeout(() => { note = ''; draw(); }, ms);
       draw();
     }
 
