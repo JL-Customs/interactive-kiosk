@@ -1,4 +1,5 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const express = require('express');
 const multer = require('multer');
 const path = require('path');
@@ -46,6 +47,57 @@ const upload = multer({
 app.use(cors());
 app.use(express.json());
 app.use(express.static('uploads'));
+
+// ── Admin password ─────────────────────────────────────────────
+// Set ADMIN_PASSWORD in the environment. Admin-only routes stay locked until it
+// is set. The kiosk's own routes (reading photos/options, creating leads) don't
+// use it.
+const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
+const MAX_FAILED_LOGINS = 60;
+const FAILED_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const failedLogins = new Map(); // ip -> { count, resetAt }
+
+if (!ADMIN_PASSWORD) {
+  console.warn('ADMIN_PASSWORD is not set - admin routes are locked.');
+}
+
+function sameSecret(a, b) {
+  const hash = (s) => crypto.createHash('sha256').update(s).digest();
+  return crypto.timingSafeEqual(hash(a), hash(b));
+}
+
+function requireAdmin(req, res, next) {
+  if (!ADMIN_PASSWORD) {
+    return res.status(503).json({ error: 'ADMIN_PASSWORD is not set on the server.' });
+  }
+  const now = Date.now();
+  let entry = failedLogins.get(req.ip);
+  if (entry && entry.resetAt <= now) {
+    failedLogins.delete(req.ip);
+    entry = undefined;
+  }
+  if (entry && entry.count >= MAX_FAILED_LOGINS) {
+    return res.status(429).json({ error: 'Too many wrong passwords. Try again in 15 minutes.' });
+  }
+
+  const header = req.get('Authorization') || '';
+  const given = header.startsWith('Bearer ') ? header.slice(7) : '';
+  let password = '';
+  try { password = decodeURIComponent(given); } catch { /* malformed: treat as wrong */ }
+  if (password && sameSecret(password, ADMIN_PASSWORD)) return next();
+
+  if (given) {
+    if (!entry) {
+      if (failedLogins.size > 10000) failedLogins.clear();
+      entry = { count: 0, resetAt: now + FAILED_LOGIN_WINDOW_MS };
+      failedLogins.set(req.ip, entry);
+    }
+    entry.count += 1;
+  }
+  res.status(401).json({ error: 'Admin password required' });
+}
+
+app.get('/api/admin/check', requireAdmin, (req, res) => res.json({ success: true }));
 
 // File-based photo storage
 const photosDataFile = path.join(__dirname, 'photos-data.json');
@@ -231,7 +283,7 @@ app.get('/api/settings', (req, res) => {
 /**
  * Update shared app settings
  */
-app.patch('/api/settings', express.json(), (req, res) => {
+app.patch('/api/settings', requireAdmin, express.json(), (req, res) => {
   const { rotationInterval } = req.body;
 
   if (rotationInterval !== undefined) {
@@ -264,7 +316,7 @@ app.get('/api/photos/:id', (req, res) => {
 /**
  * Upload a photo
  */
-app.post('/api/upload', upload.single('file'), (req, res) => {
+app.post('/api/upload', requireAdmin, upload.single('file'), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'No file uploaded' });
   }
@@ -288,7 +340,7 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
 /**
  * Delete a photo by ID
  */
-app.delete('/api/photos/:id', (req, res) => {
+app.delete('/api/photos/:id', requireAdmin, (req, res) => {
   const index = photos.findIndex(p => p.id === req.params.id);
   if (index !== -1) {
     const photo = photos[index];
@@ -308,7 +360,7 @@ app.delete('/api/photos/:id', (req, res) => {
 /**
  * Reorder photos
  */
-app.post('/api/photos/reorder', express.json(), (req, res) => {
+app.post('/api/photos/reorder', requireAdmin, express.json(), (req, res) => {
   const { order } = req.body; // array of photo IDs in desired order
   if (!Array.isArray(order)) {
     return res.status(400).json({ error: 'Order must be an array' });
@@ -338,7 +390,7 @@ app.post('/api/photos/reorder', express.json(), (req, res) => {
 /**
  * Update photo active status
  */
-app.patch('/api/photos/:id', express.json(), (req, res) => {
+app.patch('/api/photos/:id', requireAdmin, express.json(), (req, res) => {
   const { active } = req.body;
   const photo = photos.find(p => p.id === req.params.id);
   
@@ -373,7 +425,7 @@ app.get('/api/estimate-options/:company', (req, res) => {
 /**
  * Save estimate options for a specific company
  */
-app.post('/api/estimate-options/:company', express.json(), (req, res) => {
+app.post('/api/estimate-options/:company', requireAdmin, express.json(), (req, res) => {
   const company = req.params.company;
   const { options } = req.body;
   if (!Array.isArray(options)) {
@@ -387,7 +439,7 @@ app.post('/api/estimate-options/:company', express.json(), (req, res) => {
 /**
  * Get all leads
  */
-app.get('/api/leads', (req, res) => {
+app.get('/api/leads', requireAdmin, (req, res) => {
   res.json(leads);
 });
 
@@ -395,15 +447,17 @@ app.get('/api/leads', (req, res) => {
  * Create a new lead
  */
 app.post('/api/leads', express.json(), (req, res) => {
-  const { name, phone, source } = req.body;
+  const { name, phone, source, company } = req.body;
   if (!name || !phone) {
     return res.status(400).json({ error: 'name and phone are required' });
   }
   const lead = {
-    id: Date.now().toString(),
+    // Not guessable: the kiosk updates its lead by id without a password.
+    id: crypto.randomUUID(),
     name,
     phone,
     source: source || 'unknown',
+    company: typeof company === 'string' ? company.slice(0, 60) : '',
     createdAt: new Date().toISOString(),
   };
   leads.push(lead);
@@ -422,13 +476,13 @@ app.patch('/api/leads/:id', express.json(), (req, res) => {
   if (items !== undefined) lead.items = items;
   if (total !== undefined) lead.total = total;
   saveLeads();
-  res.json({ success: true, lead });
+  res.json({ success: true });
 });
 
 /**
  * Delete a lead
  */
-app.delete('/api/leads/:id', (req, res) => {
+app.delete('/api/leads/:id', requireAdmin, (req, res) => {
   const index = leads.findIndex(l => l.id === req.params.id);
   if (index === -1) return res.status(404).json({ error: 'Lead not found' });
   leads.splice(index, 1);
