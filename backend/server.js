@@ -480,10 +480,21 @@ app.post('/api/leads', express.json(), (req, res) => {
 app.patch('/api/leads/:id', express.json(), (req, res) => {
   const lead = leads.find(l => l.id === req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
-  const { email, items, total } = req.body;
+  const { email, items, total, quote } = req.body;
+  const text = (value, max) => String(value ?? '').slice(0, max);
   if (email !== undefined) lead.email = email;
-  if (items !== undefined) lead.items = items;
+  if (Array.isArray(items)) {
+    lead.items = items.slice(0, 200).map(i => ({
+      label: text(i?.label, 200),
+      partNumber: text(i?.partNumber, 80),
+      price: Number(i?.price) || 0,
+      quantity: Math.max(1, Math.floor(Number(i?.quantity)) || 1),
+    }));
+  }
   if (total !== undefined) lead.total = total;
+  if (quote && typeof quote === 'object') {
+    lead.quote = { number: text(quote.number, 40), date: text(quote.date, 40), vehicle: text(quote.vehicle, 120) };
+  }
   saveLeads();
   res.json({ success: true });
 });
