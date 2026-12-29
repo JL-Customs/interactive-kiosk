@@ -123,7 +123,7 @@ JL Customs/
 
 ### Backend (`backend/server.js`)
 
-A single file Express server. It has no database. It persists everything to JSON files next to the script and stores uploaded images on disk.
+A single file Express server. It has no database. It persists everything to JSON files and stores uploaded images on disk, on the Render persistent disk when there is one (see the storage gotcha below).
 
 Responsibilities:
 
@@ -181,7 +181,7 @@ The admin main process (`admin/main.js`) keeps a local store in the app user dat
 
 ## Backend API reference
 
-Base URL in production: `https://interactive-monitor-thing.onrender.com`
+Base URL in production: `https://interactive-kiosk.onrender.com`
 
 All request and response bodies are JSON unless noted. Uploaded images are served as static files from the root path, for example `GET /1700000000-123.jpg`.
 
@@ -474,7 +474,7 @@ The backend is a standard Node web service on Render.
 * Start command: `node server.js`
 * Set the environment variables from the [Configuration reference](#configuration-reference) in the Render dashboard.
 
-Render assigns the public URL (currently `interactive-monitor-thing.onrender.com`). Set `PUBLIC_BASE_URL` to that URL so image links are always absolute and correct.
+Render assigns the public URL (currently `interactive-kiosk.onrender.com`). Set `PUBLIC_BASE_URL` to that URL so image links are always absolute and correct.
 
 ### Electron apps on GitHub Releases
 
@@ -534,7 +534,7 @@ flowchart LR
 The kiosk's backend URL is not an environment variable, it is a one line edit in `user/config.js`:
 
 ```js
-window.JLConfig = { serverUrl: 'https://interactive-monitor-thing.onrender.com' };
+window.JLConfig = { serverUrl: 'https://interactive-kiosk.onrender.com' };
 ```
 
 Every kiosk page loads this file before its own scripts, so this is the only place to change where the kiosk talks to the server.
@@ -544,7 +544,7 @@ Every kiosk page loads this file before its own scripts, so this is the only pla
 ## Conventions and gotchas
 
 * **The kiosk backend URL lives in one file.** It is defined once in `user/config.js` as `window.JLConfig.serverUrl`. Every page loads that file in its `<head>` before its own scripts run, and the page code (`user/script.js`, `user/gallery.js`, and the inline scripts in `user/home.html` and `user/estimate.html`) reads from it. To point the kiosk at a different backend, edit that one line and ship an app update. The admin app, by contrast, reads its server URL from the Settings tab at runtime.
-* **Server storage is file based and can be ephemeral.** The backend writes JSON files and images to its own directory. On a Render instance without a persistent disk, that data resets on every deploy or restart. Attach a Render persistent disk (and point the storage and uploads at it) if leads, photos, and options must survive deploys. The kiosk's local cache hides photo loss on the display side, but the server's leads and options are still at risk.
+* **Server storage needs a Render persistent disk.** Mount one at `/opt/render/project/src/storage` and the server saves leads, options, settings and photos there by itself. To use another path, set `DATA_DIR`. Without a disk the data resets on every deploy or restart. `/api/health` shows `permanentStorage: true` when the disk is in use.
 * **Two separate Electron release repos.** The user and admin apps are independent git repositories with independent versions and release feeds. Bump and publish them separately.
 * **Contact details are set.** The shop phone `(317) 417-6240`, email `justin@jl-customs.com`, and site `jl-customs.com` are wired into the home screen, the printed estimate/receipt, and the backend "Contact an Expert" email. If they change, update `user/` and `user-linux/` `home.html` + `estimate.html` (the `RECEIPT_CONTACT` constant) and `backend/server.js`.
 * **Fixed video room.** The Jitsi room is hardcoded as `jlcustoms-expert-kiosk` in `user/video-call.html` and in the ntfy alert text in the backend. Both must match for the staff link and the kiosk to land in the same room.
@@ -562,7 +562,7 @@ Every kiosk page loads this file before its own scripts, so this is the only pla
 | Estimate emails do not arrive | SMTP is not configured or is rejecting. The send routes return 503 when SMTP env vars are missing. Check `SMTP_*` values and server logs. |
 | Video call button does nothing useful for staff | `NTFY_TOPIC` is not set, or staff are not subscribed to that exact topic in the ntfy app (the name is case-sensitive). Confirm with `GET /api/health` (`ntfyTopic`/`ntfyToken`). |
 | Notifications stopped arriving (backend returns 502, ntfy 429) | Rate limit. Either anonymous publishes from Render's shared IP are capped - set `NTFY_TOKEN` to an ntfy access token - or the ntfy.sh free-plan daily message quota is reached (code `42908`), which resets daily. A direct `curl -H "Authorization: Bearer tk_…" -d test https://ntfy.sh/$NTFY_TOPIC` isolates token vs. backend. For headroom, upgrade the ntfy plan or self-host. |
-| Leads or photos disappeared after a deploy | The Render filesystem reset. Move storage to a persistent disk. See the gotcha above. |
+| Leads or photos disappeared after a deploy | The server has no persistent disk. Check `permanentStorage` in `/api/health`, and see the storage gotcha above. |
 | Build options are empty for a make | No options pushed for that company. Import a CSV in the admin Manage Data tab and Save and push to server. |
 | Kiosk did not update | It checks GitHub Releases every 15 minutes. Confirm the new `version` was published and the release is not a draft. |
 | Admin cannot reach the server | Wrong Server URL in the Settings tab. Set it to the backend base URL. |

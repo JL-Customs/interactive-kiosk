@@ -12,10 +12,49 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 app.set('trust proxy', 1);
 
-// Create uploads directory if it doesn't exist
-const uploadsDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+// ── Where data is kept ─────────────────────────────────────────
+// Leads, vehicle lists, settings and photos go on Render's permanent disk when
+// one is mounted at RENDER_DISK_PATH (or wherever DATA_DIR says). Without a disk
+// they sit next to this script, and Render wipes them on every restart.
+const RENDER_DISK_PATH = '/opt/render/project/src/storage';
+
+function chooseDataDir() {
+  const wanted = (process.env.DATA_DIR || '').trim() || (fs.existsSync(RENDER_DISK_PATH) ? RENDER_DISK_PATH : '');
+  if (wanted) {
+    try {
+      fs.mkdirSync(wanted, { recursive: true });
+      fs.accessSync(wanted, fs.constants.R_OK | fs.constants.W_OK);
+      return wanted;
+    } catch (error) {
+      console.error(`Cannot use ${wanted} for storage, saving next to the server instead:`, error.message);
+    }
+  }
+  return __dirname;
+}
+
+const dataDir = chooseDataDir();
+// A mounted disk is a different device from the one the code is on.
+const onPermanentDisk = fs.statSync(dataDir).dev !== fs.statSync(__dirname).dev;
+console.log(`Saving data in ${dataDir} (${onPermanentDisk ? 'permanent disk' : 'NOT a permanent disk'})`);
+
+const uploadsDir = path.join(dataDir, 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true });
+
+// Writes to a temporary file first, so a restart partway through a save can't
+// leave a half-written file behind.
+function writeJsonFile(file, data) {
+  const temp = `${file}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(data, null, 2));
+  fs.renameSync(temp, file);
+}
+
+// Sets an unreadable file aside so the next save doesn't replace it.
+function keepUnreadableFile(file) {
+  try {
+    fs.renameSync(file, `${file}.unreadable-${Date.now()}`);
+  } catch (error) {
+    console.error('Could not set aside', file, error.message);
+  }
 }
 
 // Configure multer for file uploads
@@ -47,7 +86,7 @@ const upload = multer({
 // Middleware
 app.use(cors());
 app.use(express.json());
-app.use(express.static('uploads'));
+app.use(express.static(uploadsDir));
 // Expert's answer page. The background effect's engine is stored compressed
 // (4 MB instead of 14) and unpacked by the browser.
 app.get('/call/bg/vision.wasm', (req, res) => {
@@ -108,10 +147,10 @@ function requireAdmin(req, res, next) {
 app.get('/api/admin/check', requireAdmin, (req, res) => res.json({ success: true }));
 
 // File-based photo storage
-const photosDataFile = path.join(__dirname, 'photos-data.json');
-const settingsDataFile = path.join(__dirname, 'settings-data.json');
-const estimateOptionsFile = path.join(__dirname, 'estimate-options.json');
-const leadsDataFile = path.join(__dirname, 'leads-data.json');
+const photosDataFile = path.join(dataDir, 'photos-data.json');
+const settingsDataFile = path.join(dataDir, 'settings-data.json');
+const estimateOptionsFile = path.join(dataDir, 'estimate-options.json');
+const leadsDataFile = path.join(dataDir, 'leads-data.json');
 let photos = [];
 let settings = {
   rotationInterval: 5
@@ -159,6 +198,7 @@ function loadPhotos() {
       console.log(`Loaded ${photos.length} photos from storage`);
     } catch (error) {
       console.error('Error loading photos:', error);
+      keepUnreadableFile(photosDataFile);
       photos = [];
     }
   }
@@ -167,7 +207,7 @@ function loadPhotos() {
 // Save photos to disk
 function savePhotos() {
   try {
-    fs.writeFileSync(photosDataFile, JSON.stringify(photos, null, 2));
+    writeJsonFile(photosDataFile, photos);
   } catch (error) {
     console.error('Error saving photos:', error);
   }
@@ -184,13 +224,14 @@ function loadSettings() {
       };
     } catch (error) {
       console.error('Error loading settings:', error);
+      keepUnreadableFile(settingsDataFile);
     }
   }
 }
 
 function saveSettings() {
   try {
-    fs.writeFileSync(settingsDataFile, JSON.stringify(settings, null, 2));
+    writeJsonFile(settingsDataFile, settings);
   } catch (error) {
     console.error('Error saving settings:', error);
   }
@@ -204,6 +245,7 @@ function loadEstimateOptions() {
       estimateOptions = (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
     } catch (error) {
       console.error('Error loading estimate options:', error);
+      keepUnreadableFile(estimateOptionsFile);
       estimateOptions = {};
     }
   }
@@ -220,7 +262,7 @@ function sendMailWithTimeout(transporter, options, ms = 30000) {
 
 function saveEstimateOptions() {
   try {
-    fs.writeFileSync(estimateOptionsFile, JSON.stringify(estimateOptions, null, 2));
+    writeJsonFile(estimateOptionsFile, estimateOptions);
   } catch (error) {
     console.error('Error saving estimate options:', error);
   }
@@ -232,6 +274,7 @@ function loadLeads() {
       leads = JSON.parse(fs.readFileSync(leadsDataFile, 'utf8'));
     } catch (e) {
       console.error('Error loading leads:', e);
+      keepUnreadableFile(leadsDataFile);
       leads = [];
     }
   }
@@ -239,7 +282,7 @@ function loadLeads() {
 
 function saveLeads() {
   try {
-    fs.writeFileSync(leadsDataFile, JSON.stringify(leads, null, 2));
+    writeJsonFile(leadsDataFile, leads);
   } catch (e) {
     console.error('Error saving leads:', e);
   }
@@ -263,6 +306,7 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString(),
     ntfyTopic: Boolean((process.env.NTFY_TOPIC || '').trim()),
     ntfyToken: Boolean((process.env.NTFY_TOKEN || '').trim()),
+    permanentStorage: onPermanentDisk,
     videoCalls: Boolean((process.env.DAILY_API_KEY || '').trim()),
   });
 });
