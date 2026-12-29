@@ -40,9 +40,11 @@ export function createBackground({ onSlow }) {
   const canvas = document.createElement('canvas');
   const small = document.createElement('canvas');
   const mask = document.createElement('canvas');
+  const cutout = document.createElement('canvas');
   const out = canvas.getContext('2d');
   const smallCtx = small.getContext('2d', { willReadFrequently: true });
   const maskCtx = mask.getContext('2d');
+  const cutCtx = cutout.getContext('2d');
 
   let segmenter = null;
   let raw = null;
@@ -55,8 +57,6 @@ export function createBackground({ onSlow }) {
   let frames = 0;
   let since = 0;
   let slowChecks = 0;
-  let painted = 0;
-  let person = 0; // share of the last frame taken up by the person
 
   function resize() {
     const { videoWidth: w, videoHeight: h } = video;
@@ -66,6 +66,8 @@ export function createBackground({ onSlow }) {
     if (canvas.width === width && canvas.height === height) return;
     canvas.width = width;
     canvas.height = height;
+    cutout.width = width;
+    cutout.height = height;
     const fit = MASK_SIDE / Math.max(w, h);
     small.width = Math.round(w * fit);
     small.height = Math.round(h * fit);
@@ -79,15 +81,12 @@ export function createBackground({ onSlow }) {
       mask.height = height;
       pixels = maskCtx.createImageData(width, height);
     }
-    let total = 0;
     for (let i = 0; i < confidence.length; i++) {
       const p = previous[i] * 0.35 + confidence[i] * 0.65; // less flicker
       previous[i] = p;
-      total += p;
       const t = Math.min(1, Math.max(0, (p - 0.35) / 0.4));
       pixels.data[i * 4 + 3] = t * t * (3 - 2 * t) * 255;  // soft edge
     }
-    person = total / confidence.length;
     maskCtx.putImageData(pixels, 0, 0);
   }
 
@@ -96,7 +95,6 @@ export function createBackground({ onSlow }) {
     resize();
     const { width, height } = canvas;
     if (!on || !segmenter) {
-      out.globalCompositeOperation = 'copy';
       out.drawImage(video, 0, 0, width, height);
       return;
     }
@@ -106,13 +104,16 @@ export function createBackground({ onSlow }) {
       const m = result.confidenceMasks[result.confidenceMasks.length - 1];
       updateMask(m.getAsFloat32Array(), m.width, m.height);
     });
-    out.globalCompositeOperation = 'copy';
-    out.drawImage(mask, 0, 0, width, height);
-    out.globalCompositeOperation = 'source-in';
-    out.drawImage(video, 0, 0, width, height);
-    out.globalCompositeOperation = 'destination-over';
+    // iPhones ignore blend modes when the thing being drawn is a video. So the
+    // video is only ever drawn plainly, and the mask is what gets blended.
+    cutCtx.globalCompositeOperation = 'source-over';
+    cutCtx.clearRect(0, 0, width, height);
+    cutCtx.drawImage(video, 0, 0, width, height);
+    cutCtx.globalCompositeOperation = 'destination-in';
+    cutCtx.drawImage(mask, 0, 0, width, height);
     out.fillStyle = COLOR;
     out.fillRect(0, 0, width, height);
+    out.drawImage(cutout, 0, 0);
   }
 
   function resetSpeed() { frames = 0; since = performance.now(); slowChecks = 0; }
@@ -132,7 +133,6 @@ export function createBackground({ onSlow }) {
     if (id !== run) return;
     try {
       paint();
-      painted += 1;
       checkSpeed();
     } catch (err) {
       console.error('Background:', err);
@@ -147,10 +147,6 @@ export function createBackground({ onSlow }) {
     get active() { return Boolean(track); },
     get track() { return track; },
     get on() { return on; },
-    status() {
-      return `${painted} frames, ${Math.round(person * 100)}% person, ${canvas.width}x${canvas.height}, `
-        + `camera ${raw?.readyState ?? 'none'}${raw?.muted ? ' muted' : ''}, sent ${track?.readyState ?? 'none'}, time ${video.currentTime.toFixed(1)}`;
-    },
     async set(value) {
       if (value) segmenter = await load();
       previous = null;

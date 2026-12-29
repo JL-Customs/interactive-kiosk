@@ -208,7 +208,7 @@
       draw();
     }
 
-    // While this is new: a status line to screenshot if the blue doesn't show.
+    // Says which device it was, so a screenshot is enough to track a problem down.
     function report(text) {
       const os = navigator.userAgent.match(/(iPhone OS|CPU OS|Android|Windows NT|Mac OS X) [\d._]+/)?.[0] || 'unknown device';
       const app = navigator.userAgent.match(/(CriOS|FxiOS|EdgiOS|SamsungBrowser|Chrome|Version)\/[\d]+/)?.[0] || '';
@@ -236,18 +236,12 @@
         remember(value);
         if (value && cameraOn) {
           const sending = () => room.participants().local.tracks.video;
-          let swap = 'swapped';
           setTimeout(async () => {
             if (over || room !== current || !hideBackground || !effect.track) return;
             if (sending().persistentTrack === effect.track) return;
-            swap = 'needed retry'; // the call held on to the original camera
-            await room.setInputDevicesAsync({ videoSource: effect.track }).catch((err) => { swap = `retry failed ${err?.message || err?.errorMsg || ''}`; });
+            // The call held on to the original camera: hand it over again.
+            await room.setInputDevicesAsync({ videoSource: effect.track }).catch((err) => console.error('Background retry:', err));
           }, 1200);
-          setTimeout(() => {
-            if (over || room !== current || !hideBackground) return;
-            const same = sending().persistentTrack === effect.track;
-            report(`Background on: ${effect.status()}, call video ${sending().state}, ${swap}, sending ${same ? 'blue version' : 'ORIGINAL CAMERA'}`);
-          }, 3500);
         }
       } catch (err) {
         console.error('Background:', err);
