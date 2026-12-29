@@ -521,11 +521,13 @@ app.post('/api/send-estimate', express.json(), async (req, res) => {
     auth: { user: SMTP_USER, pass: SMTP_PASS },
   });
 
+  const money = (n) => `$${Number(n).toLocaleString('en-US')}`;
+  const count = (i) => Math.max(1, Math.floor(Number(i.quantity)) || 1);
   const rows = items.map(i =>
     `<tr>
-      <td style="padding:8px 12px;border-bottom:1px solid #ddd;">${i.label}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #ddd;">${i.label}${count(i) > 1 ? ` <strong>&times; ${count(i)}</strong><br><span style="color:#666;font-size:0.85em;">${money(i.price)} each</span>` : ''}</td>
       <td style="padding:8px 12px;border-bottom:1px solid #ddd;color:#666;">${i.partNumber || ''}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #ddd;text-align:right;">$${Number(i.price).toLocaleString('en-US')}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #ddd;text-align:right;">${money(i.price * count(i))}</td>
     </tr>`
   ).join('');
 
